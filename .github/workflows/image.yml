@@ -17,7 +17,12 @@ on:
         default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Twin runs (test_twin dispatches) get their own lane: they publish a
+  # different GHCR package than push-triggered publishes on main, and a
+  # shared group would let a manual twin dispatch cancel an in-flight
+  # public publish mid-run (unsigned/unverified digest) and vice versa.
+  # Without the input the group string is exactly what it was before.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.test_twin == true && '-twin' || '' }}
   cancel-in-progress: true
 
 env:
