@@ -10,13 +10,22 @@ on:
         description: "Optional additional image tag to publish. Manual tags must start with manual-."
         required: false
         type: string
+      test_twin:
+        description: "Publish to the private test twin ghcr.io/enclava-labs/debian-ssh-frp-template-test instead of the public package (cap#376 private-tag proof)."
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
-  IMAGE_REPOSITORY: ghcr.io/enclava-labs/debian-ssh-frp
+  # The private test twin (cap#376 proof) publishes from THIS workflow on
+  # main so the keyless signing identity stays
+  # .../.github/workflows/image.yml@refs/heads/main: the repository the
+  # publish job targets is the only thing the test_twin input changes.
+  IMAGE_REPOSITORY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.test_twin == 'true' && 'ghcr.io/enclava-labs/debian-ssh-frp-template-test' || 'ghcr.io/enclava-labs/debian-ssh-frp' }}
   MANUAL_VERSION_TAG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version_tag || '' }}
 
 jobs:
@@ -113,6 +122,31 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: true
+
+      - name: Ensure the test twin package is private (cap#376)
+        # A package first pushed by a workflow of a public repository may
+        # not come out private; the proof is void while the twin is
+        # anonymously pullable, so verify - and fix or fail loudly.
+        if: env.IMAGE_REPOSITORY == 'ghcr.io/enclava-labs/debian-ssh-frp-template-test'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          package="debian-ssh-frp-template-test"
+          visibility="$(gh api "/orgs/enclava-labs/packages/container/${package}" --jq .visibility)"
+          if [[ "${visibility}" != "private" ]]; then
+            if gh api --method PATCH "/orgs/enclava-labs/packages/container/${package}/visibility" -f visibility=private; then
+              echo "Set ${package} to private."
+            else
+              echo "::error::${package} is ${visibility} and the visibility API refused the change. An operator must set it private: org enclava-labs -> Packages -> ${package} -> package settings -> Change visibility. The cap#376 proof is VOID while the twin is anonymously pullable."
+              exit 1
+            fi
+          fi
+          visibility="$(gh api "/orgs/enclava-labs/packages/container/${package}" --jq .visibility)"
+          if [[ "${visibility}" != "private" ]]; then
+            echo "::error::${package} is still ${visibility} after the visibility change. An operator must set it private: org enclava-labs -> Packages -> ${package} -> package settings -> Change visibility. The cap#376 proof is VOID while the twin is anonymously pullable."
+            exit 1
+          fi
 
       - name: Write image digest artifact
         run: |
